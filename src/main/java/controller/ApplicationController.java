@@ -20,7 +20,7 @@ public class ApplicationController {
 
         Stage stage = new Stage();
 
-        stage.setTitle("Les monstres");
+        stage.setTitle("Tour de Hanois");
         stage.setMinWidth(600);
         stage.setMinHeight(400);
         stage.setScene(new Scene(root));
