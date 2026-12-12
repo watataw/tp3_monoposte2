@@ -1,6 +1,9 @@
 package controller;
 
 import javafx.animation.TranslateTransition;
+import javafx.application.Platform;
+import javafx.concurrent.Service;
+import javafx.concurrent.Task;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
 import javafx.geometry.Bounds;
@@ -8,6 +11,7 @@ import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.HBox;
@@ -18,10 +22,16 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
 
 public class ApplicationController {
+    public static final int TEMPS_MS_ANIMATION = 250;
     @FXML
     public Button restartButton;
+    @FXML
+    public ComboBox choixComboBox;
+    @FXML
+    public Button solveButton;
     @FXML
     private Label lblCoups;
     private String textLabelNbCoups;
@@ -30,6 +40,12 @@ public class ApplicationController {
 
     @FXML
     private HBox hboxTours;
+
+    @FXML
+    private Label timerLabel;
+
+    private Service<Void> chronometreService;
+    private int tempsEcouleSecondes = 0;
 
     @FXML
     private VBox tower1Vbox, tower2Vbox, tower3Vbox;
@@ -43,6 +59,7 @@ public class ApplicationController {
     private Rectangle selectedRectangle;
     private double startSceneX, startSceneY;
     private boolean isAnimating = false;
+    private boolean currentlySolving;
 
     @FXML
     public void initialize() {
@@ -52,7 +69,15 @@ public class ApplicationController {
         if (textLabelNbCoups == null) {
             textLabelNbCoups = lblCoups.getText();
         }
+        choixComboBox.getItems().addAll("Tige du centre", "Tige de droite");
+        choixComboBox.getSelectionModel().selectFirst();
         lblCoups.setText(textLabelNbCoups + "0");
+        ajouterRectanglesDepart();
+
+        initialiserChronometre();
+    }
+
+    private void ajouterRectanglesDepart() {
         for (int i = 0; i < colors.length; i++) {
             Rectangle rectangle = new Rectangle(30 * (colors.length - i), 20, colors[i]);
             rectangle.setStroke(Color.BLACK);
@@ -61,22 +86,45 @@ public class ApplicationController {
             rectangle.setOnMouseDragged(this::handleMouseDragged);
             rectangle.setOnMouseReleased(this::handleMouseReleased);
 
-            tower1Vbox.getChildren().add(0, rectangle);
+            tower1Vbox.getChildren().addFirst(rectangle);
         }
     }
+
+    private void initialiserChronometre() {
+        chronometreService = new Service<>() {
+            @Override
+            protected Task<Void> createTask() {
+                return new Task<>() {
+                    @Override
+                    protected Void call() throws Exception {
+                        while (!isCancelled()) {
+                            int minutes = tempsEcouleSecondes / 60;
+                            int secondes = tempsEcouleSecondes % 60;
+
+                            String tempsFormate = String.format("%02d:%02d", minutes, secondes);
+
+                            Platform.runLater(() -> {
+                                timerLabel.setText(tempsFormate);
+                            });
+
+                            Thread.sleep(1000);
+                            tempsEcouleSecondes++;
+                        } return null;
+                    }
+                };
+            }
+        };
+        chronometreService.start();
+    }
+
 
     private void afficherPopupVictoire() {
         Alert alert = new Alert(Alert.AlertType.INFORMATION);
         alert.setTitle("Félicitations !");
-        alert.setContentText("Vous avez gagné!");
-
+        alert.setContentText("Vous avez gagné en " + nbCoups + " coups!");
         alert.initOwner(hboxTours.getScene().getWindow());
-
         alert.showAndWait();
-        tower1Vbox.getChildren().clear();
-        tower2Vbox.getChildren().clear();
-        tower3Vbox.getChildren().clear();
-        initialize();
+        restartGame();
     }
 
     private void nouveauCoupEffectue() {
@@ -97,7 +145,6 @@ public class ApplicationController {
 
             tower.getParent().setViewOrder(-1.0);
         }
-        event.consume();
     }
 
     private void handleMouseDragged(MouseEvent event) {
@@ -105,28 +152,32 @@ public class ApplicationController {
 
         selectedRectangle.setTranslateX(event.getSceneX() - startSceneX);
         selectedRectangle.setTranslateY(event.getSceneY() - startSceneY);
-        event.consume();
+    }
+
+    /**
+     * Surcharge de la methode dropontarget pour ne pas utiliser le onFinished
+     */
+    private void animateDropOnTower(Rectangle disk, VBox sourceTower, VBox targetTower) {
+        animateDropOnTower(disk, sourceTower, targetTower, null);
     }
 
     private void handleMouseReleased(MouseEvent event) {
-        if (selectedRectangle == null || isAnimating) return;
+        if (!(selectedRectangle == null || isAnimating)) {
+            VBox departTower = (VBox) selectedRectangle.getParent();
+            VBox targetTower = getIntersectingTower(selectedRectangle);
 
-        Rectangle disk = selectedRectangle;
-        selectedRectangle = null;
-
-        VBox sourceTower = (VBox) disk.getParent();
-        VBox targetTower = getIntersectingTower(disk);
-
-        if (targetTower != null && targetTower != sourceTower && isMoveValid(disk, targetTower)) {
-            nouveauCoupEffectue();
-            animateDropOnTarget(disk, sourceTower, targetTower);
-            if (tower1Vbox.getChildren().isEmpty()) {
-                afficherPopupVictoire();
+            if (targetTower != null && targetTower != departTower && isMoveValid(selectedRectangle, targetTower)) {
+                nouveauCoupEffectue();
+                animateDropOnTower(selectedRectangle, departTower, targetTower);
+                if (tower1Vbox.getChildren().isEmpty()) {
+                    //Condition de victoire
+                    afficherPopupVictoire();
+                }
+            } else {
+                animateWrongMove(selectedRectangle);
             }
-        } else {
-            animateReturnToOrigin(disk);
+            selectedRectangle = null;
         }
-        event.consume();
     }
 
     /**
@@ -149,17 +200,17 @@ public class ApplicationController {
     private boolean isMoveValid(Rectangle disk, VBox targetTower) {
         if (targetTower.getChildren().isEmpty()) {
             return true;
+        } else {
+            return disk.getWidth() < ((Rectangle) targetTower.getChildren().getFirst()).getWidth();
         }
-        Rectangle topDisk = (Rectangle) targetTower.getChildren().get(0);
-        return disk.getWidth() < topDisk.getWidth();
     }
 
     /**
      * Ramène le disque à sa tour d'origine
      */
-    private void animateReturnToOrigin(Rectangle disk) {
+    private void animateWrongMove(Rectangle disk) {
         isAnimating = true;
-        TranslateTransition transition = new TranslateTransition(Duration.millis(250), disk);
+        TranslateTransition transition = new TranslateTransition(Duration.millis(TEMPS_MS_ANIMATION), disk);
         transition.setToX(0);
         transition.setToY(0);
         transition.setOnFinished(e -> {
@@ -172,38 +223,34 @@ public class ApplicationController {
     /**
      * Animation du disque lorsqu'il est déposé
      */
-    private void animateDropOnTarget(Rectangle disk, VBox sourceTower, VBox targetTower) {
+    private void animateDropOnTower(Rectangle disk, VBox departTower, VBox targetTower, Runnable onFinished) {
         isAnimating = true;
 
-        Bounds releaseBounds = disk.localToScene(disk.getBoundsInLocal());
+        double targetX = targetTower.getParent().getLayoutX() - departTower.getParent().getLayoutX();
 
-        sourceTower.getChildren().remove(disk);
-        targetTower.getChildren().add(0, disk);
-        disk.setTranslateX(0);
-        disk.setTranslateY(0);
+        int nbDisquesCible = targetTower.getChildren().size();
+        double hauteurTour = targetTower.getHeight();
+        double targetY = (hauteurTour - (nbDisquesCible + 1) * disk.getHeight()) - disk.getLayoutY();
 
-        targetTower.getParent().applyCss();
-        targetTower.getParent().layout();
+        TranslateTransition transition = new TranslateTransition(Duration.millis(TEMPS_MS_ANIMATION), disk);
+        transition.setToX(targetX);
 
-        Bounds finalBounds = disk.localToScene(disk.getBoundsInLocal());
+        transition.setToY(targetY);
 
-        double deltaX = releaseBounds.getMinX() - finalBounds.getMinX();
-        double deltaY = releaseBounds.getMinY() - finalBounds.getMinY();
-        disk.setTranslateX(deltaX);
-        disk.setTranslateY(deltaY);
+        transition.setOnFinished(e -> {
+            disk.setTranslateX(0);
+            disk.setTranslateY(0);
+            departTower.getChildren().remove(disk);
+            targetTower.getChildren().addFirst(disk);
 
-        TranslateTransition centerHorizontally = new TranslateTransition(Duration.millis(120), disk);
-        centerHorizontally.setToX(0);
-
-        TranslateTransition dropVertically = new TranslateTransition(Duration.millis(200), disk);
-        dropVertically.setToY(0);
-        dropVertically.setOnFinished(e -> {
-            sourceTower.getParent().setViewOrder(0.0);
+            departTower.getParent().setViewOrder(0.0);
             isAnimating = false;
+            if (onFinished != null) {
+                onFinished.run();
+            }
         });
 
-        centerHorizontally.setOnFinished(e -> dropVertically.play());
-        centerHorizontally.play();
+        transition.play();
     }
 
     public void openWindow() throws IOException {
@@ -218,10 +265,83 @@ public class ApplicationController {
         stage.show();
     }
 
-    public void handleRestartButtonClicked() {
+    private void restartGame() {
         tower1Vbox.getChildren().clear();
         tower2Vbox.getChildren().clear();
         tower3Vbox.getChildren().clear();
-        initialize();
+        ajouterRectanglesDepart();
+
+        nbCoups = 0;
+        lblCoups.setText(textLabelNbCoups + "0");
+
+        chronometreService.cancel();
+        tempsEcouleSecondes = 0;
+        chronometreService.reset();
+        chronometreService.start();
+    }
+
+    public void handleRestartButtonClicked() {
+        if (!currentlySolving) {
+            restartGame();
+        }
+    }
+
+    public void resoudre() {
+        currentlySolving = true;
+        int nbDisques = tower1Vbox.getChildren().size();
+        VBox destination = choixComboBox.getValue().equals("Tige du centre") ? tower2Vbox : tower3Vbox;
+        VBox auxiliaire = choixComboBox.getValue().equals("Tige du centre") ? tower3Vbox : tower2Vbox;
+
+        Task<Void> solveTask = new Task<>() {
+            @Override
+            protected Void call() throws Exception {
+                hanoiRecursif(nbDisques, tower1Vbox, destination, auxiliaire);
+                return null;
+            }
+        };
+
+        solveTask.setOnSucceeded(e -> {
+            currentlySolving = false;
+            afficherPopupVictoire();
+        });
+
+        Thread t = new Thread(solveTask);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void hanoiRecursif(int n, VBox departTower, VBox finalTower, VBox auxTower) throws InterruptedException {
+        if (n <= 0) return;
+
+        hanoiRecursif(n - 1, departTower, auxTower, finalTower);
+
+        CountDownLatch latch = new CountDownLatch(1);
+
+        Platform.runLater(() -> {
+            Rectangle disque = (Rectangle) departTower.getChildren().getFirst();
+            departTower.getParent().setViewOrder(-1.0);
+            nouveauCoupEffectue();
+
+            animateDropOnTower(disque, departTower, finalTower, latch::countDown);
+        });
+
+        latch.await();
+
+        hanoiRecursif(n - 1, auxTower, finalTower, departTower);
+    }
+
+    public void handleSolveButtonClicked() {
+        if (tower1Vbox.getChildren().size() == colors.length) {
+            resoudre();
+        } else {
+            Alert alert = new Alert(Alert.AlertType.INFORMATION);
+            alert.setTitle("Veuillez réinitialiser la partie");
+            alert.setContentText("Sinon vous ne pourrez pas résoudre automatiquement");
+
+            alert.initOwner(hboxTours.getScene().getWindow());
+            alert.show();
+        }
+
+
     }
 }
