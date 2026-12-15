@@ -20,8 +20,12 @@ import javafx.scene.paint.Color;
 import javafx.scene.shape.Rectangle;
 import javafx.stage.Stage;
 import javafx.util.Duration;
+import model.Deplacement;
+import model.GameState;
+import model.SolutionBFS;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 public class ApplicationController {
@@ -61,6 +65,10 @@ public class ApplicationController {
     private boolean isAnimating = false;
     private boolean currentlySolving;
 
+    /**
+     * Initialises le controlleur/jeu
+     * Crées les tours, le UI et part le chronometre
+     */
     @FXML
     public void initialize() {
         nbCoups = 0;
@@ -69,7 +77,7 @@ public class ApplicationController {
         if (textLabelNbCoups == null) {
             textLabelNbCoups = lblCoups.getText();
         }
-        choixComboBox.getItems().addAll("Tige du centre", "Tige de droite");
+        choixComboBox.getItems().addAll("Tige du centre", "Tige de droite", "Tige de gauche");
         choixComboBox.getSelectionModel().selectFirst();
         lblCoups.setText(textLabelNbCoups + "0");
         ajouterRectanglesDepart();
@@ -77,12 +85,15 @@ public class ApplicationController {
         initialiserChronometre();
     }
 
+    /**
+     * Ajoute les rectangles dans les tours au debut du jeu
+     */
     private void ajouterRectanglesDepart() {
         for (int i = 0; i < colors.length; i++) {
             Rectangle rectangle = new Rectangle(30 * (colors.length - i), 20, colors[i]);
             rectangle.setStroke(Color.BLACK);
 
-            rectangle.setOnMousePressed(this::handleMousePressed);
+            rectangle.setOnMousePressed(this::handleMousePressedOnRectangle);
             rectangle.setOnMouseDragged(this::handleMouseDragged);
             rectangle.setOnMouseReleased(this::handleMouseReleased);
 
@@ -90,6 +101,9 @@ public class ApplicationController {
         }
     }
 
+    /**
+     * Crée le service du chronometre et le part
+     */
     private void initialiserChronometre() {
         chronometreService = new Service<>() {
             @Override
@@ -109,7 +123,8 @@ public class ApplicationController {
 
                             Thread.sleep(1000);
                             tempsEcouleSecondes++;
-                        } return null;
+                        }
+                        return null;
                     }
                 };
             }
@@ -117,7 +132,9 @@ public class ApplicationController {
         chronometreService.start();
     }
 
-
+    /**
+     * Affiche l'alerte de victoire avec le nombre de coups effectués
+     */
     private void afficherPopupVictoire() {
         Alert alert = new Alert(Alert.AlertType.INFORMATION);
         alert.setTitle("Félicitations !");
@@ -127,12 +144,19 @@ public class ApplicationController {
         restartGame();
     }
 
+    /**
+     * Simple methode qui rajoute un coup effectué et le modifie dans le UI
+     */
     private void nouveauCoupEffectue() {
         nbCoups++;
         lblCoups.setText(textLabelNbCoups + nbCoups);
     }
 
-    private void handleMousePressed(MouseEvent event) {
+    /**
+     * event handler qui s'active lorsqu'on clic sur un rectangle
+     * enregistre les coordonées de la souris et quel rectangle a ete selectionné
+     */
+    private void handleMousePressedOnRectangle(MouseEvent event) {
         if (isAnimating) return;
 
         Rectangle rectangle = (Rectangle) event.getSource();
@@ -147,6 +171,9 @@ public class ApplicationController {
         }
     }
 
+    /**
+     * Bouge le rectamgle par rapport à la position du curseur
+     */
     private void handleMouseDragged(MouseEvent event) {
         if (selectedRectangle == null || isAnimating) return;
 
@@ -161,6 +188,9 @@ public class ApplicationController {
         animateDropOnTower(disk, sourceTower, targetTower, null);
     }
 
+    /**
+     * Déplaces le rectangle sur la nouvelle tige et verifie si on a gagné la partie
+     */
     private void handleMouseReleased(MouseEvent event) {
         if (!(selectedRectangle == null || isAnimating)) {
             VBox departTower = (VBox) selectedRectangle.getParent();
@@ -265,6 +295,9 @@ public class ApplicationController {
         stage.show();
     }
 
+    /**
+     * Redémarre le jeu et le met à son mode de départ (cleared)
+     */
     private void restartGame() {
         tower1Vbox.getChildren().clear();
         tower2Vbox.getChildren().clear();
@@ -280,17 +313,31 @@ public class ApplicationController {
         chronometreService.start();
     }
 
+    /**
+     * event handler pour lorsqu'on clic sur le bouton restart, restart le jeu
+     */
     public void handleRestartButtonClicked() {
         if (!currentlySolving) {
             restartGame();
         }
     }
 
-    public void resoudre() {
+    /**
+     *Fonction qui résous le jeu lorsqu'il est à son état de départ (rien de bougé)
+     * avec les animations
+     */
+    public void resoudreDepart() {
+        String choix = choixComboBox.getValue().toString();
+
+        if (choix.equals("Tige de gauche")) {
+            afficherPopupVictoire();
+            return;
+        }
+
         currentlySolving = true;
         int nbDisques = tower1Vbox.getChildren().size();
-        VBox destination = choixComboBox.getValue().equals("Tige du centre") ? tower2Vbox : tower3Vbox;
-        VBox auxiliaire = choixComboBox.getValue().equals("Tige du centre") ? tower3Vbox : tower2Vbox;
+        VBox destination = choix.equals("Tige du centre") ? tower2Vbox : tower3Vbox;
+        VBox auxiliaire = choix.equals("Tige du centre") ? tower3Vbox : tower2Vbox;
 
         Task<Void> solveTask = new Task<>() {
             @Override
@@ -310,38 +357,86 @@ public class ApplicationController {
         t.start();
     }
 
+    /**
+     * Fonction récursive qui déplaces les rectangles lorsqu'on veut résoudre le jeu
+     */
     private void hanoiRecursif(int n, VBox departTower, VBox finalTower, VBox auxTower) throws InterruptedException {
         if (n <= 0) return;
 
         hanoiRecursif(n - 1, departTower, auxTower, finalTower);
+        processCoup(departTower, finalTower);
+        hanoiRecursif(n - 1, auxTower, finalTower, departTower);
+    }
 
+    /**
+     * event handler qui résous le jeu lorsqu'on clic sur le bouton résondre
+     * vérifie quel algorithme on doit utiliser selon l'état du jeu
+     */
+    public void handleSolveButtonClicked() {
+        if (currentlySolving) return;
+
+        if (tower1Vbox.getChildren().size() == colors.length) {
+            resoudreDepart();
+        } else {
+            resoudreBFS();
+        }
+    }
+
+    /**
+     * Fonction qui résous le jeu avec l'algorithme BFS selon la tige sélectionné dans le choixcombo
+     */
+    private void resoudreBFS() {
+        currentlySolving = true;
+
+        int targetIndex;
+        String valueChoixCombo = choixComboBox.getValue().toString();
+        if (valueChoixCombo.equals("Tige de gauche")) {
+            targetIndex = 0;
+        } else if (valueChoixCombo.equals("Tige du centre")) {
+            targetIndex = 1;
+        } else {
+            targetIndex = 2;
+        }
+
+
+        GameState currentState = new GameState(tower1Vbox, tower2Vbox, tower3Vbox);
+        SolutionBFS bfs = new SolutionBFS(currentState, targetIndex, colors.length);
+        List<Deplacement> deplacements = bfs.getSolutionDeplacements();
+
+        Task<Void> solveTask = new Task<>() {
+            @Override
+            protected Void call() throws Exception {
+                for (Deplacement deplacement : deplacements) {
+                    VBox departTower = towers[deplacement.getSourceTower()];
+                    VBox finalTower = towers[deplacement.getTargetTower()];
+
+                    processCoup(departTower, finalTower);
+                }
+                return null;
+            }
+        };
+
+        solveTask.setOnSucceeded(e -> {
+            currentlySolving = false;
+            afficherPopupVictoire();
+        });
+
+        Thread t = new Thread(solveTask);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Fonction qui s'occupe de déplacer un rectangle avec les animations et la logique du jeu
+     */
+    private void processCoup(VBox departTower, VBox finalTower) throws InterruptedException {
         CountDownLatch latch = new CountDownLatch(1);
-
         Platform.runLater(() -> {
             Rectangle disque = (Rectangle) departTower.getChildren().getFirst();
             departTower.getParent().setViewOrder(-1.0);
             nouveauCoupEffectue();
-
             animateDropOnTower(disque, departTower, finalTower, latch::countDown);
         });
-
         latch.await();
-
-        hanoiRecursif(n - 1, auxTower, finalTower, departTower);
-    }
-
-    public void handleSolveButtonClicked() {
-        if (tower1Vbox.getChildren().size() == colors.length) {
-            resoudre();
-        } else {
-            Alert alert = new Alert(Alert.AlertType.INFORMATION);
-            alert.setTitle("Veuillez réinitialiser la partie");
-            alert.setContentText("Sinon vous ne pourrez pas résoudre automatiquement");
-
-            alert.initOwner(hboxTours.getScene().getWindow());
-            alert.show();
-        }
-
-
     }
 }
